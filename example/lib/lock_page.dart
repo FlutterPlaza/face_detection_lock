@@ -14,11 +14,15 @@ class LockPage extends StatefulWidget {
     required this.targetPackage,
     required this.targetLabel,
     this.testMode = false,
+    this.deviceMode = false,
   });
 
   final String targetPackage;
   final String targetLabel;
   final bool testMode;
+
+  /// Acting as the phone's lock screen: cannot be closed.
+  final bool deviceMode;
 
   @override
   State<LockPage> createState() => _LockPageState();
@@ -116,6 +120,8 @@ class _LockPageState extends State<LockPage> with WidgetsBindingObserver {
     _sub = null;
     if (widget.testMode) {
       if (mounted) Navigator.of(context).pop();
+    } else if (widget.deviceMode) {
+      await LockSystem.unlockedDevice();
     } else {
       await LockSystem.unlocked(widget.targetPackage);
     }
@@ -133,6 +139,7 @@ class _LockPageState extends State<LockPage> with WidgetsBindingObserver {
   }
 
   void _leave() {
+    if (widget.deviceMode) return; // the phone stays locked
     if (widget.testMode) {
       Navigator.of(context).pop();
     } else {
@@ -185,13 +192,16 @@ class _LockPageState extends State<LockPage> with WidgetsBindingObserver {
             padding: const EdgeInsets.all(24),
             child: Column(
               children: [
-                Align(
-                  alignment: Alignment.topLeft,
-                  child: IconButton(
-                    onPressed: _leave,
-                    icon: const Icon(Icons.close, color: Colors.white70),
+                if (widget.deviceMode)
+                  const _Clock()
+                else
+                  Align(
+                    alignment: Alignment.topLeft,
+                    child: IconButton(
+                      onPressed: _leave,
+                      icon: const Icon(Icons.close, color: Colors.white70),
+                    ),
                   ),
-                ),
                 const Spacer(),
                 Icon(
                   widget.testMode ? Icons.face : Icons.lock_outline,
@@ -202,7 +212,9 @@ class _LockPageState extends State<LockPage> with WidgetsBindingObserver {
                 Text(
                   widget.testMode
                       ? 'Recognition test'
-                      : '${widget.targetLabel} is locked',
+                      : widget.deviceMode
+                          ? 'Phone locked'
+                          : '${widget.targetLabel} is locked',
                   style: const TextStyle(color: Colors.white, fontSize: 22),
                   textAlign: TextAlign.center,
                 ),
@@ -238,6 +250,50 @@ class _LockPageState extends State<LockPage> with WidgetsBindingObserver {
               ],
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Big clock for the face screen lock.
+class _Clock extends StatefulWidget {
+  const _Clock();
+
+  @override
+  State<_Clock> createState() => _ClockState();
+}
+
+class _ClockState extends State<_Clock> {
+  late final Timer _timer;
+  DateTime _now = DateTime.now();
+
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer.periodic(const Duration(seconds: 10), (_) {
+      if (mounted) setState(() => _now = DateTime.now());
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final h = _now.hour % 12 == 0 ? 12 : _now.hour % 12;
+    final m = _now.minute.toString().padLeft(2, '0');
+    return Padding(
+      padding: const EdgeInsets.only(top: 24),
+      child: Text(
+        '$h:$m',
+        style: const TextStyle(
+          color: Colors.white,
+          fontSize: 64,
+          fontWeight: FontWeight.w300,
         ),
       ),
     );

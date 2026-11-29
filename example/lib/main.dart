@@ -16,6 +16,7 @@ void main() {
       ? LockPage(
           targetPackage: route.queryParameters['pkg'] ?? '',
           targetLabel: route.queryParameters['label'] ?? 'This app',
+          deviceMode: route.queryParameters['device'] == '1',
         )
       : const HomePage();
 

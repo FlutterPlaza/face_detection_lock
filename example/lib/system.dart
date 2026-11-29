@@ -117,6 +117,17 @@ class LockSystem {
   static Future<void> unlocked(String pkg) =>
       _channel.invokeMethod('unlocked', {'pkg': pkg});
 
+  /// Called by the face screen lock once the owner is verified.
+  static Future<void> unlockedDevice() =>
+      _channel.invokeMethod('unlocked', {'device': true});
+
+  static Future<void> setFaceScreenLock(bool enabled, bool pickup) =>
+      _channel.invokeMethod(
+          'setFaceScreenLock', {'enabled': enabled, 'pickup': pickup});
+
+  static Future<void> openSecuritySettings() =>
+      _channel.invokeMethod('openSecuritySettings');
+
   /// Leaves the lock screen without unlocking.
   static Future<void> goHome() => _channel.invokeMethod('goHome');
 }
@@ -133,6 +144,9 @@ class SystemStatus {
     required this.sdk,
     required this.hasFace,
     required this.threshold,
+    required this.faceScreenLock,
+    required this.pickupWake,
+    required this.systemLockSecure,
   });
 
   factory SystemStatus.fromMap(Map<String, dynamic> m) => SystemStatus(
@@ -148,6 +162,9 @@ class SystemStatus {
         sdk: (m['sdk'] as int?) ?? 0,
         hasFace: m['hasFace'] == true,
         threshold: (m['threshold'] as num?)?.toDouble() ?? 0.5,
+        faceScreenLock: m['faceScreenLock'] == true,
+        pickupWake: m['pickupWake'] != false,
+        systemLockSecure: m['systemLockSecure'] == true,
       );
 
   final bool accessibility;
@@ -160,6 +177,11 @@ class SystemStatus {
   final int sdk;
   final bool hasFace;
   final double threshold;
+  final bool faceScreenLock;
+  final bool pickupWake;
+
+  /// The phone's own lock screen uses a PIN, pattern or password.
+  final bool systemLockSecure;
 
   /// Whether the app can lock the whole phone.
   bool get canLockPhone => admin || (accessibility && sdk >= 28);

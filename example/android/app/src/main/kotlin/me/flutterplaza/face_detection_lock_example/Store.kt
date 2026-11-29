@@ -31,6 +31,15 @@ object Store {
     /** App lock only engages when there is a way to unlock. */
     fun canUnlock(c: Context) = hasFace(c) || hasPin(c)
 
+    /** Face Lock acts as the phone's lock screen. */
+    fun faceScreenLock(c: Context) = prefs(c).getBoolean("face_screen_lock", false)
+
+    /** Turn the screen on and check the face when the phone is picked up. */
+    fun pickupWake(c: Context) = prefs(c).getBoolean("pickup_wake", true)
+
+    fun setFaceScreenLock(c: Context, enabled: Boolean, pickup: Boolean) =
+        prefs(c).edit().putBoolean("face_screen_lock", enabled).putBoolean("pickup_wake", pickup).apply()
+
     fun guardTimeoutSec(c: Context) = prefs(c).getInt("guard_timeout", 5)
     fun guardLockOnMultipleFaces(c: Context) = prefs(c).getBoolean("guard_multi", true)
 

@@ -21,6 +21,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   int _guardTimeout = 5;
   bool _guardMulti = true;
   double _threshold = 0.5;
+  bool _pickupWake = true;
 
   @override
   void initState() {
@@ -49,6 +50,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     setState(() {
       _hasFace = status.hasFace;
       _threshold = status.threshold;
+      _pickupWake = status.pickupWake;
       _hasPin = hasPin;
       _status = status;
       _guardTimeout = status.guardTimeout;
@@ -169,6 +171,27 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       await LockSystem.stopGuard();
     }
     await Future<void>.delayed(const Duration(milliseconds: 300));
+    await _refresh();
+  }
+
+  Future<void> _toggleFaceScreenLock(bool on) async {
+    final s = _status;
+    if (s == null) return;
+    if (on) {
+      if (!_hasFace || !_hasPin) {
+        _snack('Register your face AND set a backup PIN first');
+        return;
+      }
+      if (!s.accessibility) {
+        _showAccessibilityHelp();
+        return;
+      }
+      if (!await FaceEngine.ensureCamera()) {
+        _snack('Camera permission is needed');
+        return;
+      }
+    }
+    await LockSystem.setFaceScreenLock(on, _pickupWake);
     await _refresh();
   }
 
@@ -328,6 +351,58 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         icon: const Icon(Icons.checklist),
                         label: Text('Choose apps (${s.lockedApps.length})'),
                       ),
+                    ],
+                  ),
+                  _Section(
+                    icon: Icons.phonelink_lock,
+                    title: 'Face Screen Lock',
+                    ok: s.faceScreenLock && s.accessibility,
+                    status: !s.faceScreenLock
+                        ? 'Off'
+                        : s.accessibility
+                            ? 'On'
+                            : 'Service not enabled',
+                    children: [
+                      const Text(
+                        'Face Lock becomes your lock screen. When the screen '
+                        'turns on or you pick up the phone, the camera looks '
+                        'for your face and opens the phone. Anyone else is '
+                        'blocked (calls and alarms still work). Backup PIN '
+                        'opens it if your face is not recognized.',
+                      ),
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('Unlock phone with my face'),
+                        value: s.faceScreenLock,
+                        onChanged: _toggleFaceScreenLock,
+                      ),
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('Wake when picked up'),
+                        subtitle: const Text('Turns the screen on by itself'),
+                        value: _pickupWake,
+                        onChanged: (v) async {
+                          setState(() => _pickupWake = v);
+                          await LockSystem.setFaceScreenLock(
+                            s.faceScreenLock,
+                            v,
+                          );
+                        },
+                      ),
+                      if (s.faceScreenLock && s.systemLockSecure) ...[
+                        const SizedBox(height: 4),
+                        const Text(
+                          'Your phone still has its own PIN/pattern lock, so '
+                          'Android will ask for it after your face is '
+                          'recognized. For automatic unlock, set Screen lock '
+                          'to "None" or "Swipe".',
+                          style: TextStyle(color: Colors.orange),
+                        ),
+                        const TextButton(
+                          onPressed: LockSystem.openSecuritySettings,
+                          child: Text('Open screen lock settings'),
+                        ),
+                      ],
                     ],
                   ),
                   _Section(

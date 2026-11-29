@@ -143,10 +143,27 @@ object SystemChannel {
                     activity.runOnUiThread { result.success(apps) }
                 }.start()
                 "unlocked" -> {
-                    call.argument<String>("pkg")?.takeIf { it.isNotEmpty() }?.let {
-                        AppLockService.markUnlocked(it)
+                    if (call.argument<Boolean>("device") == true && activity is LockActivity) {
+                        activity.unlockDevice()
+                    } else {
+                        call.argument<String>("pkg")?.takeIf { it.isNotEmpty() }?.let {
+                            AppLockService.markUnlocked(it)
+                        }
+                        activity.finish()
                     }
-                    activity.finish()
+                    result.success(null)
+                }
+                "setFaceScreenLock" -> {
+                    Store.setFaceScreenLock(
+                        ctx,
+                        call.argument<Boolean>("enabled") == true,
+                        call.argument<Boolean>("pickup") != false
+                    )
+                    AppLockService.refresh()
+                    result.success(null)
+                }
+                "openSecuritySettings" -> {
+                    activity.startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS))
                     result.success(null)
                 }
                 "goHome" -> {
@@ -228,6 +245,9 @@ object SystemChannel {
         "guardTimeout" to Store.guardTimeoutSec(a),
         "guardMulti" to Store.guardLockOnMultipleFaces(a),
         "hasFace" to Store.hasFace(a),
+        "faceScreenLock" to Store.faceScreenLock(a),
+        "pickupWake" to Store.pickupWake(a),
+        "systemLockSecure" to (a.getSystemService(Activity.KEYGUARD_SERVICE) as android.app.KeyguardManager).isDeviceSecure,
         "threshold" to Store.matchThreshold(a).toDouble(),
         "sdk" to Build.VERSION.SDK_INT,
     )
