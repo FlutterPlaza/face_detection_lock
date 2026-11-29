@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:developer';
 
 import 'package:camera/camera.dart';
@@ -183,6 +184,7 @@ class _EnrollViewState extends State<_EnrollView> {
   FaceDetectionController? _controller;
   final List<Face> _samples = [];
   int _lastFaceCount = 0;
+  Timer? _ticker;
   String? _error;
   bool _saving = false;
 
@@ -194,8 +196,15 @@ class _EnrollViewState extends State<_EnrollView> {
       // enrollment needs.
       verificationProvider: _verificationProvider,
       detectionInterval: const Duration(milliseconds: 400),
+      // Contours need a reasonably large face in the frame.
+      resolution: ResolutionPreset.medium,
       onFaceSnapshot: _onFaces,
     )..initializeCamera();
+    // Refresh the on-screen diagnostics regularly.
+    _ticker?.cancel();
+    _ticker = Timer.periodic(const Duration(milliseconds: 500), (_) {
+      if (mounted) setState(() {});
+    });
     setState(() {});
   }
 
@@ -223,6 +232,7 @@ class _EnrollViewState extends State<_EnrollView> {
   }
 
   Future<void> _stop() async {
+    _ticker?.cancel();
     final c = _controller;
     _controller = null;
     await c?.close();
@@ -230,6 +240,7 @@ class _EnrollViewState extends State<_EnrollView> {
 
   @override
   void dispose() {
+    _ticker?.cancel();
     _controller?.close();
     super.dispose();
   }
@@ -281,11 +292,13 @@ class _EnrollViewState extends State<_EnrollView> {
                       ? 'Saving...'
                       : camera == null
                           ? 'Starting camera...'
-                          : _lastFaceCount > 1
-                              ? 'Only one face, please'
-                              : state is FaceDetectionNoFace
-                                  ? 'Look at the camera'
-                                  : 'Hold still...';
+                          : controller.framesProcessed == 0
+                              ? 'Detecting...'
+                              : _lastFaceCount > 1
+                                  ? 'Only one face, please'
+                                  : controller.lastFaceCount == 0
+                                      ? 'No face found - face the camera'
+                                      : 'Good, keep looking at the camera';
                   return Column(
                     children: [
                       SizedBox(
@@ -317,6 +330,14 @@ class _EnrollViewState extends State<_EnrollView> {
                       ),
                       const SizedBox(height: 8),
                       Text('$hint  (${_samples.length}/$_requiredSamples)'),
+                      const SizedBox(height: 8),
+                      Text(
+                        'Frames: ${controller.framesProcessed} · '
+                        'Faces: ${controller.lastFaceCount}'
+                        '${controller.lastDetectionError == null ? '' : '\nError: ${controller.lastDetectionError}'}',
+                        textAlign: TextAlign.center,
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
                     ],
                   );
                 },

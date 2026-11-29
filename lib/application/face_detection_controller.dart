@@ -116,8 +116,23 @@ class FaceDetectionController extends ChangeNotifier {
   /// [CameraPreview]. Do not dispose it; call [close] instead.
   CameraController? get activeCameraController =>
       (_cameraController?.value.isInitialized ?? false)
-      ? _cameraController
-      : null;
+          ? _cameraController
+          : null;
+
+  int _framesProcessed = 0;
+  int _lastFaceCount = 0;
+  String? _lastDetectionError;
+
+  /// Number of camera frames run through the face detector so far.
+  /// Useful for diagnostics.
+  int get framesProcessed => _framesProcessed;
+
+  /// Number of faces found in the most recently processed frame.
+  int get lastFaceCount => _lastFaceCount;
+
+  /// The last error thrown while detecting faces, or null if the most
+  /// recent frame was processed successfully.
+  String? get lastDetectionError => _lastDetectionError;
 
   /// The current state of face detection.
   FaceDetectionState get state => _state;
@@ -271,8 +286,7 @@ class FaceDetectionController extends ChangeNotifier {
         return;
       }
 
-      _cameraController =
-          cameraController ??
+      _cameraController = cameraController ??
           CameraController(
             _description!,
             resolution,
@@ -281,12 +295,12 @@ class FaceDetectionController extends ChangeNotifier {
           );
 
       await _cameraController!.initialize().timeout(
-        initTimeout,
-        onTimeout: () => throw TimeoutException(
-          'Camera initialization timed out',
-          initTimeout,
-        ),
-      );
+            initTimeout,
+            onTimeout: () => throw TimeoutException(
+              'Camera initialization timed out',
+              initTimeout,
+            ),
+          );
 
       if (_isClosed) {
         if (cameraController == null) await _cameraController?.dispose();
@@ -375,6 +389,11 @@ class FaceDetectionController extends ChangeNotifier {
       );
 
       if (inputImage == null || _isClosed) {
+        if (inputImage == null) {
+          _lastDetectionError = 'Unsupported image format '
+              '(raw ${image.format.raw}, ${image.planes.length} planes, '
+              'rotation ${_description!.sensorOrientation})';
+        }
         _isDetecting = false;
         return;
       }
@@ -382,6 +401,9 @@ class FaceDetectionController extends ChangeNotifier {
       final faces = await _faceDetector!.processImage(inputImage);
 
       if (_isClosed) return;
+      _framesProcessed++;
+      _lastFaceCount = faces.length;
+      _lastDetectionError = null;
 
       if (faces.isNotEmpty) {
         onFaceSnapshot?.call(faces);
@@ -404,8 +426,9 @@ class FaceDetectionController extends ChangeNotifier {
         _onNoFace();
       }
     } catch (e) {
+      _lastDetectionError = e.toString();
       if (kDebugMode) {
-        debugPrint('Face detection error');
+        debugPrint('Face detection error: $e');
       }
     } finally {
       _isDetecting = false;
