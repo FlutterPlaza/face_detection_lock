@@ -4,6 +4,7 @@ import 'package:battery_plus/battery_plus.dart';
 import 'package:camera/camera.dart';
 import 'package:flutter/foundation.dart';
 import 'package:google_mlkit_face_detection/google_mlkit_face_detection.dart';
+
 import '../core/utils.dart';
 import '../domain/face_template.dart';
 import '../domain/face_verification_provider.dart';
@@ -84,6 +85,11 @@ class FaceDetectionController extends ChangeNotifier {
   /// Only used when [batteryAwareMode] is `true`. Defaults to 1000ms.
   final Duration lowBatteryDetectionInterval;
 
+  /// Completes when the most recently closed controller has released the
+  /// camera. A new controller waits for it so two controllers never fight
+  /// over the same camera (e.g. when switching screens).
+  static Future<void> _pendingRelease = Future.value();
+
   CameraController? _cameraController;
   CameraDescription? _description;
   FaceDetector? _faceDetector;
@@ -105,6 +111,13 @@ class FaceDetectionController extends ChangeNotifier {
   FaceDetectionState _state = const FaceDetectionInitial();
   final StreamController<FaceDetectionState> _streamController =
       StreamController<FaceDetectionState>.broadcast();
+
+  /// The active camera controller, once initialized. Useful for showing a
+  /// [CameraPreview]. Do not dispose it; call [close] instead.
+  CameraController? get activeCameraController =>
+      (_cameraController?.value.isInitialized ?? false)
+      ? _cameraController
+      : null;
 
   /// The current state of face detection.
   FaceDetectionState get state => _state;
@@ -236,20 +249,30 @@ class FaceDetectionController extends ChangeNotifier {
       _stateBeforePause = null;
     }
 
-    if (_cameraController?.value.isInitialized ?? false) {
-      _cameraController!.startImageStream(_processImage);
+    final camera = _cameraController;
+    if (camera != null &&
+        camera.value.isInitialized &&
+        !camera.value.isStreamingImages) {
+      try {
+        await camera.startImageStream(_processImage);
+      } on CameraException catch (e) {
+        _emit(FaceDetectionInitializationFailed(e.description ?? e.code));
+      }
     }
   }
 
   Future<void> _onInitializeCam() async {
     try {
+      await _pendingRelease;
+      if (_isClosed) return;
       _description = await getCamera(camDirection);
       if (_description == null) {
         _emit(const FaceDetectionNoCameraOnDevice());
         return;
       }
 
-      _cameraController = cameraController ??
+      _cameraController =
+          cameraController ??
           CameraController(
             _description!,
             resolution,
@@ -258,14 +281,17 @@ class FaceDetectionController extends ChangeNotifier {
           );
 
       await _cameraController!.initialize().timeout(
-            initTimeout,
-            onTimeout: () => throw TimeoutException(
-              'Camera initialization timed out',
-              initTimeout,
-            ),
-          );
+        initTimeout,
+        onTimeout: () => throw TimeoutException(
+          'Camera initialization timed out',
+          initTimeout,
+        ),
+      );
 
-      if (_isClosed) return;
+      if (_isClosed) {
+        if (cameraController == null) await _cameraController?.dispose();
+        return;
+      }
 
       final hasVerification = verificationProvider != null;
       _faceDetector = FaceDetector(
@@ -279,7 +305,13 @@ class FaceDetectionController extends ChangeNotifier {
         ),
       );
 
-      _cameraController!.startImageStream(_processImage);
+      // Let listeners (e.g. a camera preview) know the camera is ready.
+      notifyListeners();
+
+      // If paused during init (e.g. permission dialog), resume() starts it.
+      if (!_isPaused) {
+        await _cameraController!.startImageStream(_processImage);
+      }
     } on CameraException catch (e) {
       if (e.code == 'CameraAccessDenied' ||
           e.code == 'CameraAccessDeniedWithoutPrompt' ||
@@ -289,9 +321,11 @@ class FaceDetectionController extends ChangeNotifier {
         _emit(FaceDetectionInitializationFailed(e.description ?? e.code));
       }
     } on TimeoutException {
-      _emit(const FaceDetectionInitializationFailed(
-        'Camera initialization timed out',
-      ));
+      _emit(
+        const FaceDetectionInitializationFailed(
+          'Camera initialization timed out',
+        ),
+      );
     } catch (e) {
       _emit(FaceDetectionInitializationFailed(e.toString()));
     }
@@ -467,22 +501,34 @@ class FaceDetectionController extends ChangeNotifier {
 
   /// Release all resources — camera, detector, stream, listeners.
   Future<void> close() async {
+    if (_isClosed) return;
     _isClosed = true;
     _lockTimer?.cancel();
     _unlockTimer?.cancel();
 
-    if (_cameraController?.value.isStreamingImages ?? false) {
-      await _cameraController?.stopImageStream();
-    }
-
-    // Only dispose the controller we created internally.
-    if (cameraController == null) {
-      await _cameraController?.dispose();
-    }
-
-    await _faceDetector?.close();
+    final release = _release();
+    _pendingRelease = release.catchError((Object _) {});
+    await release;
 
     await _streamController.close();
     dispose();
+  }
+
+  Future<void> _release() async {
+    final camera = _cameraController;
+    try {
+      if (camera != null && camera.value.isStreamingImages) {
+        await camera.stopImageStream();
+      }
+    } catch (_) {}
+
+    // Only dispose the controller we created internally.
+    if (cameraController == null) {
+      try {
+        await camera?.dispose();
+      } catch (_) {}
+    }
+
+    await _faceDetector?.close();
   }
 }

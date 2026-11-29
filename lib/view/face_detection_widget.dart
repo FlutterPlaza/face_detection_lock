@@ -18,8 +18,8 @@ class FaceDetectionProvider extends InheritedWidget {
 
   /// Retrieve the nearest [FaceDetectionController] from the widget tree.
   static FaceDetectionController of(BuildContext context) {
-    final provider =
-        context.dependOnInheritedWidgetOfExactType<FaceDetectionProvider>();
+    final provider = context
+        .dependOnInheritedWidgetOfExactType<FaceDetectionProvider>();
     assert(provider != null, 'No FaceDetectionProvider found in context');
     return provider!.controller;
   }
@@ -44,7 +44,7 @@ class FaceDetectionProvider extends InheritedWidget {
 ///   body: MyApp(),
 /// );
 /// ```
-class FaceDetectionLock extends StatelessWidget {
+class FaceDetectionLock extends StatefulWidget {
   const FaceDetectionLock({
     super.key,
     required this.body,
@@ -125,47 +125,69 @@ class FaceDetectionLock extends StatelessWidget {
   /// Whether to trigger haptic feedback on lock/unlock transitions.
   final bool enableHapticFeedback;
 
-  static FaceDetectionController? _controller;
+  @override
+  State<FaceDetectionLock> createState() => _FaceDetectionLockState();
+}
+
+class _FaceDetectionLockState extends State<FaceDetectionLock> {
+  /// Controller owned by this widget (null when provided above).
+  FaceDetectionController? _ownedController;
+
+  @override
+  void initState() {
+    super.initState();
+    if (!widget.isControllerProvidedAbove) _createController();
+  }
+
+  void _createController() {
+    _ownedController = FaceDetectionController(
+      cameraController: widget.cameraController,
+      verificationProvider: widget.verificationProvider,
+      maxFaces: widget.maxFaces,
+      multiFacePolicy: widget.multiFacePolicy,
+    )..initializeCamera();
+  }
+
+  @override
+  void didUpdateWidget(FaceDetectionLock oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final configChanged =
+        oldWidget.isControllerProvidedAbove !=
+            widget.isControllerProvidedAbove ||
+        oldWidget.cameraController != widget.cameraController ||
+        oldWidget.verificationProvider != widget.verificationProvider ||
+        oldWidget.maxFaces != widget.maxFaces ||
+        oldWidget.multiFacePolicy != widget.multiFacePolicy;
+    if (!configChanged) return;
+    _ownedController?.close();
+    _ownedController = null;
+    if (!widget.isControllerProvidedAbove) _createController();
+  }
+
+  @override
+  void dispose() {
+    _ownedController?.close();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
-    if (isControllerProvidedAbove) {
-      return _LifecycleAwareBody(
-        body: body,
-        noCameraDetectedErrorScreen: noCameraDetectedErrorScreen,
-        noFaceLockScreen: noFaceLockScreen,
-        initializingCameraScreen: initializingCameraScreen,
-        permissionDeniedScreen: permissionDeniedScreen,
-        pausedScreen: pausedScreen,
-        errorScreen: errorScreen,
-        unverifiedScreen: unverifiedScreen,
-        tooManyFacesScreen: tooManyFacesScreen,
-        transitionDuration: transitionDuration,
-        enableHapticFeedback: enableHapticFeedback,
-      );
-    }
-    _controller = FaceDetectionController(
-      cameraController: cameraController,
-      verificationProvider: verificationProvider,
-      maxFaces: maxFaces,
-      multiFacePolicy: multiFacePolicy,
-    )..initializeCamera();
-    return FaceDetectionProvider(
-      controller: _controller!,
-      child: _LifecycleAwareBody(
-        body: body,
-        noCameraDetectedErrorScreen: noCameraDetectedErrorScreen,
-        noFaceLockScreen: noFaceLockScreen,
-        initializingCameraScreen: initializingCameraScreen,
-        permissionDeniedScreen: permissionDeniedScreen,
-        pausedScreen: pausedScreen,
-        errorScreen: errorScreen,
-        unverifiedScreen: unverifiedScreen,
-        tooManyFacesScreen: tooManyFacesScreen,
-        transitionDuration: transitionDuration,
-        enableHapticFeedback: enableHapticFeedback,
-      ),
+    final body = _LifecycleAwareBody(
+      body: widget.body,
+      noCameraDetectedErrorScreen: widget.noCameraDetectedErrorScreen,
+      noFaceLockScreen: widget.noFaceLockScreen,
+      initializingCameraScreen: widget.initializingCameraScreen,
+      permissionDeniedScreen: widget.permissionDeniedScreen,
+      pausedScreen: widget.pausedScreen,
+      errorScreen: widget.errorScreen,
+      unverifiedScreen: widget.unverifiedScreen,
+      tooManyFacesScreen: widget.tooManyFacesScreen,
+      transitionDuration: widget.transitionDuration,
+      enableHapticFeedback: widget.enableHapticFeedback,
     );
+    final owned = _ownedController;
+    if (owned == null) return body;
+    return FaceDetectionProvider(controller: owned, child: body);
   }
 }
 
@@ -233,12 +255,14 @@ class _LifecycleAwareBodyState extends State<_LifecycleAwareBody>
   }
 
   bool _isLockTransition(FaceDetectionState prev, FaceDetectionState curr) {
-    final wasLocked = prev is FaceDetectionNoFace ||
+    final wasLocked =
+        prev is FaceDetectionNoFace ||
         prev is FaceDetectionUnverified ||
         prev is FaceDetectionTooManyFaces;
     final isUnlocked = curr is FaceDetectionSuccess;
     final wasUnlocked = prev is FaceDetectionSuccess;
-    final isLocked = curr is FaceDetectionNoFace ||
+    final isLocked =
+        curr is FaceDetectionNoFace ||
         curr is FaceDetectionUnverified ||
         curr is FaceDetectionTooManyFaces;
     return (wasLocked && isUnlocked) || (wasUnlocked && isLocked);
@@ -270,10 +294,7 @@ class _LifecycleAwareBodyState extends State<_LifecycleAwareBody>
         final child = _buildForState(state);
         return AnimatedSwitcher(
           duration: widget.transitionDuration,
-          child: KeyedSubtree(
-            key: ValueKey(state.runtimeType),
-            child: child,
-          ),
+          child: KeyedSubtree(key: ValueKey(state.runtimeType), child: child),
         );
       },
     );
@@ -282,49 +303,57 @@ class _LifecycleAwareBodyState extends State<_LifecycleAwareBody>
   Widget _buildForState(FaceDetectionState state) {
     return switch (state) {
       FaceDetectionInitial() => Center(
-          child: widget.initializingCameraScreen ??
-              const Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Text('Initializing Camera...'),
-                  SizedBox(height: 10),
-                  CircularProgressIndicator(),
-                ],
-              ),
-        ),
+        child:
+            widget.initializingCameraScreen ??
+            const Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Text('Initializing Camera...'),
+                SizedBox(height: 10),
+                CircularProgressIndicator(),
+              ],
+            ),
+      ),
       FaceDetectionSuccess() => widget.body,
-      FaceDetectionNoFace() => widget.noFaceLockScreen ??
-          const _DefaultStatusScreen(
-            message: 'No face detected. Screen is locked.',
-            icon: Icons.lock_outline,
-          ),
-      FaceDetectionPaused() => widget.pausedScreen ??
-          widget.noFaceLockScreen ??
-          const _DefaultStatusScreen(
-            message: 'Detection paused.',
-            icon: Icons.pause_circle_outline,
-          ),
-      FaceDetectionNoCameraOnDevice() => widget.noCameraDetectedErrorScreen ??
-          const _DefaultStatusScreen(
-            message: 'No camera detected on device',
-            icon: Icons.no_photography_outlined,
-          ),
-      FaceDetectionPermissionDenied() => widget.permissionDeniedScreen ??
-          const _DefaultStatusScreen(
-            message: 'Camera permission denied.\n'
-                'Please grant camera access in Settings.',
-            icon: Icons.camera_alt_outlined,
-          ),
-      FaceDetectionUnverified() => widget.unverifiedScreen ??
-          const _DefaultStatusScreen(
-            message: 'Face not recognized. Screen is locked.',
-            icon: Icons.person_off_outlined,
-          ),
-      FaceDetectionTooManyFaces() => widget.tooManyFacesScreen ??
-          const _DefaultStatusScreen(
-            message: 'Too many faces detected. Screen is locked.',
-            icon: Icons.groups_outlined,
-          ),
+      FaceDetectionNoFace() =>
+        widget.noFaceLockScreen ??
+            const _DefaultStatusScreen(
+              message: 'No face detected. Screen is locked.',
+              icon: Icons.lock_outline,
+            ),
+      FaceDetectionPaused() =>
+        widget.pausedScreen ??
+            widget.noFaceLockScreen ??
+            const _DefaultStatusScreen(
+              message: 'Detection paused.',
+              icon: Icons.pause_circle_outline,
+            ),
+      FaceDetectionNoCameraOnDevice() =>
+        widget.noCameraDetectedErrorScreen ??
+            const _DefaultStatusScreen(
+              message: 'No camera detected on device',
+              icon: Icons.no_photography_outlined,
+            ),
+      FaceDetectionPermissionDenied() =>
+        widget.permissionDeniedScreen ??
+            const _DefaultStatusScreen(
+              message:
+                  'Camera permission denied.\n'
+                  'Please grant camera access in Settings.',
+              icon: Icons.camera_alt_outlined,
+            ),
+      FaceDetectionUnverified() =>
+        widget.unverifiedScreen ??
+            const _DefaultStatusScreen(
+              message: 'Face not recognized. Screen is locked.',
+              icon: Icons.person_off_outlined,
+            ),
+      FaceDetectionTooManyFaces() =>
+        widget.tooManyFacesScreen ??
+            const _DefaultStatusScreen(
+              message: 'Too many faces detected. Screen is locked.',
+              icon: Icons.groups_outlined,
+            ),
       FaceDetectionInitializationFailed(message: final msg) =>
         widget.errorScreen?.call(msg) ??
             _DefaultStatusScreen(
@@ -336,10 +365,7 @@ class _LifecycleAwareBodyState extends State<_LifecycleAwareBody>
 }
 
 class _DefaultStatusScreen extends StatelessWidget {
-  const _DefaultStatusScreen({
-    required this.message,
-    required this.icon,
-  });
+  const _DefaultStatusScreen({required this.message, required this.icon});
 
   final String message;
   final IconData icon;

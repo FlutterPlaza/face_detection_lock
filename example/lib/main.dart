@@ -1,5 +1,6 @@
 import 'dart:developer';
 
+import 'package:camera/camera.dart';
 import 'package:face_detection_lock/face_detection_lock.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -181,6 +182,7 @@ class _EnrollViewState extends State<_EnrollView> {
 
   FaceDetectionController? _controller;
   final List<Face> _samples = [];
+  int _lastFaceCount = 0;
   String? _error;
   bool _saving = false;
 
@@ -198,6 +200,7 @@ class _EnrollViewState extends State<_EnrollView> {
   }
 
   void _onFaces(List<Face> faces) {
+    _lastFaceCount = faces.length;
     if (_saving || faces.length != 1 || _samples.length >= _requiredSamples) {
       return;
     }
@@ -260,28 +263,60 @@ class _EnrollViewState extends State<_EnrollView> {
                 label: const Text('Start enrollment'),
               )
             else
-              StreamBuilder<FaceDetectionState>(
-                stream: controller.stream,
-                initialData: controller.state,
-                builder: (context, snap) {
-                  final state = snap.data;
+              ListenableBuilder(
+                listenable: controller,
+                builder: (context, _) {
+                  final state = controller.state;
                   if (state is FaceDetectionPermissionDenied) {
                     return const Text('Camera permission denied.');
                   }
                   if (state is FaceDetectionNoCameraOnDevice) {
                     return const Text('No front camera found.');
                   }
+                  if (state is FaceDetectionInitializationFailed) {
+                    return Text('Camera error: ${state.message}');
+                  }
+                  final camera = controller.activeCameraController;
+                  final hint = _saving
+                      ? 'Saving...'
+                      : camera == null
+                          ? 'Starting camera...'
+                          : _lastFaceCount > 1
+                              ? 'Only one face, please'
+                              : state is FaceDetectionNoFace
+                                  ? 'Look at the camera'
+                                  : 'Hold still...';
                   return Column(
                     children: [
+                      SizedBox(
+                        width: 200,
+                        height: 200,
+                        child: ClipOval(
+                          child: camera == null
+                              ? const ColoredBox(
+                                  color: Colors.black12,
+                                  child: Center(
+                                    child: CircularProgressIndicator(),
+                                  ),
+                                )
+                              : FittedBox(
+                                  fit: BoxFit.cover,
+                                  child: SizedBox(
+                                    width:
+                                        camera.value.previewSize?.height ?? 200,
+                                    height:
+                                        camera.value.previewSize?.width ?? 200,
+                                    child: CameraPreview(camera),
+                                  ),
+                                ),
+                        ),
+                      ),
+                      const SizedBox(height: 16),
                       LinearProgressIndicator(
                         value: _samples.length / _requiredSamples,
                       ),
                       const SizedBox(height: 8),
-                      Text(
-                        _saving
-                            ? 'Saving...'
-                            : 'Samples: ${_samples.length}/$_requiredSamples',
-                      ),
+                      Text('$hint  (${_samples.length}/$_requiredSamples)'),
                     ],
                   );
                 },
@@ -301,30 +336,43 @@ class _EnrollViewState extends State<_EnrollView> {
 // 3. Advanced — controller managed above, with fallback provider
 // ---------------------------------------------------------------------------
 
-class _AdvancedDemo extends StatelessWidget {
+class _AdvancedDemo extends StatefulWidget {
   const _AdvancedDemo();
+
+  @override
+  State<_AdvancedDemo> createState() => _AdvancedDemoState();
+}
+
+class _AdvancedDemoState extends State<_AdvancedDemo> {
+  // Created once and closed on dispose so the camera is released when
+  // switching tabs.
+  late final FaceDetectionController _controller = FaceDetectionController(
+    onFaceSnapshot: (faces) {
+      log('Detected ${faces.length} face(s)');
+    },
+    detectionInterval: const Duration(milliseconds: 500),
+    lockDelay: const Duration(seconds: 1),
+    minFaceSize: 0.2,
+    // Example: fallback provider (cloud -> local).
+    // verificationProvider: FallbackVerificationProvider(
+    //   primary: FaceGateCloudProvider(
+    //     baseUrl: 'https://api.facegate.example.com',
+    //     apiKey: 'your-api-key',
+    //   ),
+    //   fallback: LocalFaceVerificationProvider(),
+    // ),
+  )..initializeCamera();
+
+  @override
+  void dispose() {
+    _controller.close();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     return FaceDetectionProvider(
-      controller: FaceDetectionController(
-        onFaceSnapshot: (faces) {
-          log('Detected ${faces.length} face(s)');
-        },
-        detectionInterval: const Duration(milliseconds: 500),
-        lockDelay: const Duration(seconds: 1),
-        minFaceSize: 0.2,
-        // Example: fallback provider (cloud → local).
-        // In production, replace with a real FaceGateCloudProvider:
-        //
-        // verificationProvider: FallbackVerificationProvider(
-        //   primary: FaceGateCloudProvider(
-        //     baseUrl: 'https://api.facegate.example.com',
-        //     apiKey: 'your-api-key',
-        //   ),
-        //   fallback: LocalFaceVerificationProvider(),
-        // ),
-      )..initializeCamera(),
+      controller: _controller,
       child: const FaceDetectionLock(
         isControllerProvidedAbove: true,
         body: _UnlockedContent(title: 'Advanced Mode'),
