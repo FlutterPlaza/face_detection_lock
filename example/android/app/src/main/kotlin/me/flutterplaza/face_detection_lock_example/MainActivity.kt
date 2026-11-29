@@ -18,4 +18,13 @@ class MainActivity : FlutterActivity() {
         GuardService.setOwnUiVisible(false)
         super.onPause()
     }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        SystemChannel.onPermissionResult(requestCode, grantResults)
+    }
 }

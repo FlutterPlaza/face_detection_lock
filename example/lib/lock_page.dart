@@ -30,6 +30,8 @@ class _LockPageState extends State<LockPage> with WidgetsBindingObserver {
 
   StreamSubscription<EngineFrame>? _sub;
   EngineFrame? _last;
+  String? _cameraProblem;
+  Timer? _noFrameTimer;
   int _ownerStreak = 0;
   bool _hasPin = false;
   bool _done = false;
@@ -38,21 +40,63 @@ class _LockPageState extends State<LockPage> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _listen();
+    _begin();
     PinStore.hasPin().then((v) {
       if (mounted) setState(() => _hasPin = v);
     });
   }
 
+  Future<void> _begin() async {
+    setState(() => _cameraProblem = null);
+    if (!await FaceEngine.ensureCamera()) {
+      if (mounted) {
+        setState(() => _cameraProblem =
+            'Camera permission is needed. Tap "App settings" > Permissions '
+                '> Camera > Allow, then "Try again".');
+      }
+      return;
+    }
+    _listen();
+  }
+
   void _listen() {
     _sub ??= FaceEngine.frames().listen(_onFrame);
+    _watchForFrames();
   }
 
   void _onFrame(EngineFrame f) {
+    _noFrameTimer?.cancel();
+    if (f.enrollDone == null &&
+        f.error != null &&
+        f.preview == null &&
+        f.faces == 0) {
+      setState(() => _cameraProblem = f.error);
+      return;
+    }
+    if (_cameraProblem != null) setState(() => _cameraProblem = null);
     if (f.enrollDone != null) return;
     setState(() => _last = f);
     _ownerStreak = f.owner ? _ownerStreak + 1 : 0;
     if (!widget.testMode && _ownerStreak >= _framesToUnlock) _unlock();
+  }
+
+  /// If no frame arrives for a while, tell the user instead of spinning.
+  void _watchForFrames() {
+    _noFrameTimer?.cancel();
+    _noFrameTimer = Timer(const Duration(seconds: 8), () {
+      if (mounted && _last == null) {
+        setState(() => _cameraProblem =
+            'The camera is not responding. Close other apps that use the '
+                'camera, check the camera permission, then try again.');
+      }
+    });
+  }
+
+  void _retry() {
+    _sub?.cancel();
+    _sub = null;
+    _last = null;
+    _begin();
   }
 
   @override
@@ -99,6 +143,7 @@ class _LockPageState extends State<LockPage> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _noFrameTimer?.cancel();
     _sub?.cancel();
     super.dispose();
   }
@@ -162,19 +207,27 @@ class _LockPageState extends State<LockPage> with WidgetsBindingObserver {
                   textAlign: TextAlign.center,
                 ),
                 const SizedBox(height: 32),
-                EnginePreview(
-                  image: f?.preview,
-                  size: 240,
-                  ring: f == null || f.faces == 0
-                      ? Colors.white24
-                      : f.owner
-                          ? Colors.green
-                          : Colors.red,
-                ),
-                const SizedBox(height: 24),
-                Text(message, style: TextStyle(color: color, fontSize: 18)),
-                const SizedBox(height: 8),
-                Text(score, style: const TextStyle(color: Colors.white38)),
+                if (_cameraProblem != null)
+                  CameraProblem(
+                    message: _cameraProblem!,
+                    onRetry: _retry,
+                    dark: true,
+                  )
+                else ...[
+                  EnginePreview(
+                    image: f?.preview,
+                    size: 240,
+                    ring: f == null || f.faces == 0
+                        ? Colors.white24
+                        : f.owner
+                            ? Colors.green
+                            : Colors.red,
+                  ),
+                  const SizedBox(height: 24),
+                  Text(message, style: TextStyle(color: color, fontSize: 18)),
+                  const SizedBox(height: 8),
+                  Text(score, style: const TextStyle(color: Colors.white38)),
+                ],
                 const Spacer(),
                 if (_hasPin && !widget.testMode)
                   TextButton.icon(

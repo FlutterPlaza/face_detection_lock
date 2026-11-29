@@ -16,6 +16,8 @@ class EnrollPage extends StatefulWidget {
 class _EnrollPageState extends State<EnrollPage> with WidgetsBindingObserver {
   StreamSubscription<EngineFrame>? _sub;
   EngineFrame? _last;
+  String? _cameraProblem;
+  Timer? _noFrameTimer;
   int _progress = 0;
   int _total = 15;
   String? _error;
@@ -25,15 +27,38 @@ class _EnrollPageState extends State<EnrollPage> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _begin();
+  }
+
+  Future<void> _begin() async {
+    setState(() => _cameraProblem = null);
+    if (!await FaceEngine.ensureCamera()) {
+      if (mounted) {
+        setState(() => _cameraProblem =
+            'Camera permission is needed. Tap "App settings" > Permissions '
+                '> Camera > Allow, then "Try again".');
+      }
+      return;
+    }
     _listen();
-    FaceEngine.startEnroll();
+    await FaceEngine.startEnroll();
   }
 
   void _listen() {
     _sub ??= FaceEngine.frames().listen(_onFrame);
+    _watchForFrames();
   }
 
   void _onFrame(EngineFrame f) {
+    _noFrameTimer?.cancel();
+    if (f.enrollDone == null &&
+        f.error != null &&
+        f.preview == null &&
+        f.faces == 0) {
+      setState(() => _cameraProblem = f.error);
+      return;
+    }
+    if (_cameraProblem != null) setState(() => _cameraProblem = null);
     if (f.enrollDone != null) {
       if (f.enrollDone == true) {
         _done = true;
@@ -51,6 +76,25 @@ class _EnrollPageState extends State<EnrollPage> with WidgetsBindingObserver {
     });
   }
 
+  /// If no frame arrives for a while, tell the user instead of spinning.
+  void _watchForFrames() {
+    _noFrameTimer?.cancel();
+    _noFrameTimer = Timer(const Duration(seconds: 8), () {
+      if (mounted && _last == null) {
+        setState(() => _cameraProblem =
+            'The camera is not responding. Close other apps that use the '
+                'camera, check the camera permission, then try again.');
+      }
+    });
+  }
+
+  void _retry() {
+    _sub?.cancel();
+    _sub = null;
+    _last = null;
+    _begin();
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
@@ -64,6 +108,7 @@ class _EnrollPageState extends State<EnrollPage> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _noFrameTimer?.cancel();
     if (!_done) FaceEngine.cancelEnroll();
     _sub?.cancel();
     super.dispose();
@@ -93,15 +138,20 @@ class _EnrollPageState extends State<EnrollPage> with WidgetsBindingObserver {
                 textAlign: TextAlign.center,
               ),
               const SizedBox(height: 24),
-              EnginePreview(
-                image: f?.preview,
-                size: 240,
-                ring: f != null && f.faces == 1 ? Colors.green : Colors.grey,
-              ),
-              const SizedBox(height: 24),
-              LinearProgressIndicator(value: _progress / _total),
-              const SizedBox(height: 8),
-              Text('$hint\n$_progress / $_total', textAlign: TextAlign.center),
+              if (_cameraProblem != null)
+                CameraProblem(message: _cameraProblem!, onRetry: _retry)
+              else ...[
+                EnginePreview(
+                  image: f?.preview,
+                  size: 240,
+                  ring: f != null && f.faces == 1 ? Colors.green : Colors.grey,
+                ),
+                const SizedBox(height: 24),
+                LinearProgressIndicator(value: _progress / _total),
+                const SizedBox(height: 8),
+                Text('$hint\n$_progress / $_total',
+                    textAlign: TextAlign.center),
+              ],
               if (_error != null) ...[
                 const SizedBox(height: 16),
                 Text(_error!, style: const TextStyle(color: Colors.red)),

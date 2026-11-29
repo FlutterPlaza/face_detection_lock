@@ -19,6 +19,17 @@ import java.io.ByteArrayOutputStream
 /** Bridge between the Flutter UI and the native lock services. */
 object SystemChannel {
     private const val NAME = "face_lock/system"
+    private const val CAMERA_REQUEST = 100
+
+    private var pendingCameraResult: MethodChannel.Result? = null
+
+    /** Forwarded from the activities' onRequestPermissionsResult. */
+    fun onPermissionResult(requestCode: Int, grantResults: IntArray) {
+        if (requestCode != CAMERA_REQUEST) return
+        val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+        pendingCameraResult?.success(if (granted) "granted" else "denied")
+        pendingCameraResult = null
+    }
 
     fun register(activity: Activity, engine: FlutterEngine) {
         registerEngineEvents(activity, engine)
@@ -33,6 +44,15 @@ object SystemChannel {
                 "setAppLockEnabled" -> {
                     Store.setAppLockEnabled(ctx, call.argument<Boolean>("enabled") == true)
                     result.success(null)
+                }
+                "ensureCamera" -> {
+                    if (activity.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                        result.success("granted")
+                    } else {
+                        pendingCameraResult?.success("denied")
+                        pendingCameraResult = result
+                        activity.requestPermissions(arrayOf(Manifest.permission.CAMERA), CAMERA_REQUEST)
+                    }
                 }
                 "hasFace" -> result.success(FaceEngine.hasOwner(ctx))
                 "clearFace" -> {

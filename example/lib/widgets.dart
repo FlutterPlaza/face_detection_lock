@@ -2,6 +2,8 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
+import 'system.dart';
+
 /// Round live preview from the native face engine.
 class EnginePreview extends StatelessWidget {
   const EnginePreview(
@@ -87,4 +89,50 @@ Future<String?> _pinDialog(BuildContext context, String title) {
       ],
     ),
   );
+}
+
+/// Shown when the camera can't be used, with a way to fix it.
+class CameraProblem extends StatelessWidget {
+  const CameraProblem({
+    super.key,
+    required this.message,
+    required this.onRetry,
+    this.dark = false,
+  });
+
+  final String message;
+  final VoidCallback onRetry;
+  final bool dark;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(
+          Icons.no_photography_outlined,
+          size: 56,
+          color: dark ? Colors.white70 : null,
+        ),
+        const SizedBox(height: 12),
+        Text(
+          message,
+          textAlign: TextAlign.center,
+          style: TextStyle(color: dark ? Colors.white70 : null),
+        ),
+        const SizedBox(height: 16),
+        Wrap(
+          spacing: 8,
+          alignment: WrapAlignment.center,
+          children: [
+            FilledButton(onPressed: onRetry, child: const Text('Try again')),
+            const OutlinedButton(
+              onPressed: LockSystem.openAppInfo,
+              child: Text('App settings'),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
 }

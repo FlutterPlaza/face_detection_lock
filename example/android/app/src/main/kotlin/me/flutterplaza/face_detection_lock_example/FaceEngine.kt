@@ -1,6 +1,8 @@
 package me.flutterplaza.face_detection_lock_example
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Matrix
 import android.graphics.Rect
@@ -149,6 +151,12 @@ object FaceEngine : LifecycleOwner {
 
     private fun startCamera() {
         if (running) return
+        if (ContextCompat.checkSelfPermission(appContext, Manifest.permission.CAMERA) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            broadcast(FrameResult(0, 0f, false, false, null, error = "Camera permission not granted"))
+            return
+        }
         running = true
         if (registry.currentState == Lifecycle.State.INITIALIZED) {
             registry.currentState = Lifecycle.State.CREATED
@@ -165,8 +173,15 @@ object FaceEngine : LifecycleOwner {
                     .build()
                 analysis.setAnalyzer(executor) { proxy -> analyze(proxy) }
                 p.unbindAll()
-                p.bindToLifecycle(this, CameraSelector.DEFAULT_FRONT_CAMERA, analysis)
+                val camera = p.bindToLifecycle(this, CameraSelector.DEFAULT_FRONT_CAMERA, analysis)
                 registry.currentState = Lifecycle.State.RESUMED
+                // Report camera failures (in use by another app, disabled...).
+                camera.cameraInfo.cameraState.observe(this) { state ->
+                    val err = state.error ?: return@observe
+                    broadcast(
+                        FrameResult(0, 0f, false, false, null, error = "Camera error ${err.code}")
+                    )
+                }
             } catch (e: Exception) {
                 running = false
                 broadcast(FrameResult(0, 0f, false, false, null, error = "Camera: ${e.message}"))

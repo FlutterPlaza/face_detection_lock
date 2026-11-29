@@ -43,6 +43,10 @@ class FaceEngine {
       .receiveBroadcastStream()
       .map((e) => EngineFrame.fromMap(e as Map<dynamic, dynamic>));
 
+  /// Asks for camera permission if needed. Returns true when granted.
+  static Future<bool> ensureCamera() async =>
+      await _channel.invokeMethod<String>('ensureCamera') == 'granted';
+
   static Future<bool> hasFace() async =>
       await _channel.invokeMethod<bool>('hasFace') ?? false;
 
