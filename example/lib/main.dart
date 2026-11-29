@@ -3,6 +3,7 @@ import 'dart:developer';
 import 'package:face_detection_lock/face_detection_lock.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:google_mlkit_face_detection/google_mlkit_face_detection.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -19,7 +20,7 @@ class ExampleApp extends StatelessWidget {
       DeviceOrientation.portraitDown,
     ]);
     return MaterialApp(
-      title: 'Face Detection Lock Demo',
+      title: 'Face Lock',
       theme: ThemeData(
         colorSchemeSeed: Colors.indigo,
         useMaterial3: true,
@@ -97,13 +98,48 @@ class _BasicDemo extends StatelessWidget {
 // 2. Verification — local on-device face verification
 // ---------------------------------------------------------------------------
 
-class _VerificationDemo extends StatelessWidget {
+/// Shared provider: templates are persisted encrypted on the device.
+final _verificationProvider = LocalFaceVerificationProvider(
+  store: SecureTemplateStore(),
+);
+
+class _VerificationDemo extends StatefulWidget {
   const _VerificationDemo();
 
   @override
+  State<_VerificationDemo> createState() => _VerificationDemoState();
+}
+
+class _VerificationDemoState extends State<_VerificationDemo> {
+  bool? _hasTemplates;
+
+  @override
+  void initState() {
+    super.initState();
+    _refresh();
+  }
+
+  Future<void> _refresh() async {
+    final templates = await _verificationProvider.listTemplates();
+    if (mounted) setState(() => _hasTemplates = templates.isNotEmpty);
+  }
+
+  Future<void> _reset() async {
+    await _verificationProvider.clearAll();
+    await _refresh();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final hasTemplates = _hasTemplates;
+    if (hasTemplates == null) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (!hasTemplates) {
+      return _EnrollView(onEnrolled: _refresh);
+    }
     return FaceDetectionLock(
-      verificationProvider: LocalFaceVerificationProvider(),
+      verificationProvider: _verificationProvider,
       unverifiedScreen: const Center(
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
@@ -114,16 +150,149 @@ class _VerificationDemo extends StatelessWidget {
               'Face not recognized',
               style: TextStyle(color: Colors.white, fontSize: 18),
             ),
-            SizedBox(height: 8),
-            Text(
-              'Enroll your face first via the provider API.',
-              style: TextStyle(color: Colors.white54, fontSize: 14),
-            ),
           ],
         ),
       ),
-      body: const _UnlockedContent(title: 'Verification Mode'),
+      body: _UnlockedContent(
+        title: 'Verification Mode',
+        action: OutlinedButton.icon(
+          onPressed: _reset,
+          icon: const Icon(Icons.delete_outline),
+          label: const Text('Remove enrolled face'),
+        ),
+      ),
       enableHapticFeedback: true,
+    );
+  }
+}
+
+/// Collects face samples from the camera and enrolls them as the owner.
+class _EnrollView extends StatefulWidget {
+  const _EnrollView({required this.onEnrolled});
+
+  final VoidCallback onEnrolled;
+
+  @override
+  State<_EnrollView> createState() => _EnrollViewState();
+}
+
+class _EnrollViewState extends State<_EnrollView> {
+  static const _requiredSamples = 10;
+
+  FaceDetectionController? _controller;
+  final List<Face> _samples = [];
+  String? _error;
+  bool _saving = false;
+
+  void _start() {
+    _samples.clear();
+    setState(() => _error = null);
+    _controller = FaceDetectionController(
+      // Passing the provider enables contour detection, which
+      // enrollment needs.
+      verificationProvider: _verificationProvider,
+      detectionInterval: const Duration(milliseconds: 400),
+      onFaceSnapshot: _onFaces,
+    )..initializeCamera();
+    setState(() {});
+  }
+
+  void _onFaces(List<Face> faces) {
+    if (_saving || faces.length != 1 || _samples.length >= _requiredSamples) {
+      return;
+    }
+    setState(() => _samples.add(faces.first));
+    if (_samples.length >= _requiredSamples) _finish();
+  }
+
+  Future<void> _finish() async {
+    setState(() => _saving = true);
+    try {
+      await _verificationProvider.enroll('Owner', List.of(_samples));
+      await _stop();
+      widget.onEnrolled();
+    } catch (e) {
+      await _stop();
+      setState(() => _error = '$e');
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _stop() async {
+    final c = _controller;
+    _controller = null;
+    await c?.close();
+  }
+
+  @override
+  void dispose() {
+    _controller?.close();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final controller = _controller;
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            const Icon(Icons.face_retouching_natural, size: 72),
+            const SizedBox(height: 16),
+            Text(
+              'Enroll your face',
+              style: Theme.of(context).textTheme.headlineSmall,
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              'Only an enrolled face will unlock Verification mode. '
+              'Hold the phone in front of you in good lighting.',
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 24),
+            if (controller == null)
+              FilledButton.icon(
+                onPressed: _start,
+                icon: const Icon(Icons.camera_front),
+                label: const Text('Start enrollment'),
+              )
+            else
+              StreamBuilder<FaceDetectionState>(
+                stream: controller.stream,
+                initialData: controller.state,
+                builder: (context, snap) {
+                  final state = snap.data;
+                  if (state is FaceDetectionPermissionDenied) {
+                    return const Text('Camera permission denied.');
+                  }
+                  if (state is FaceDetectionNoCameraOnDevice) {
+                    return const Text('No front camera found.');
+                  }
+                  return Column(
+                    children: [
+                      LinearProgressIndicator(
+                        value: _samples.length / _requiredSamples,
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        _saving
+                            ? 'Saving...'
+                            : 'Samples: ${_samples.length}/$_requiredSamples',
+                      ),
+                    ],
+                  );
+                },
+              ),
+            if (_error != null) ...[
+              const SizedBox(height: 16),
+              Text(_error!, style: const TextStyle(color: Colors.red)),
+            ],
+          ],
+        ),
+      ),
     );
   }
 }
@@ -171,9 +340,10 @@ class _AdvancedDemo extends StatelessWidget {
 // ---------------------------------------------------------------------------
 
 class _UnlockedContent extends StatelessWidget {
-  const _UnlockedContent({required this.title});
+  const _UnlockedContent({required this.title, this.action});
 
   final String title;
+  final Widget? action;
 
   @override
   Widget build(BuildContext context) {
@@ -189,6 +359,7 @@ class _UnlockedContent extends StatelessWidget {
           ),
           const SizedBox(height: 8),
           const Text('Screen is unlocked!'),
+          if (action != null) ...[const SizedBox(height: 24), action!],
         ],
       ),
     );
