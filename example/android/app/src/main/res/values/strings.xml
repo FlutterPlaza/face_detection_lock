@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="accessibility_description">Face Lock uses this to see which app you open, so it can ask for your face before opening apps you have locked, and to lock the screen in Guard mode. It does not read the content of your screen.</string>
+    <string name="admin_label">Face Lock</string>
+</resources>
