@@ -12,6 +12,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 import java.io.ByteArrayOutputStream
 
@@ -20,6 +21,7 @@ object SystemChannel {
     private const val NAME = "face_lock/system"
 
     fun register(activity: Activity, engine: FlutterEngine) {
+        registerEngineEvents(activity, engine)
         MethodChannel(engine.dartExecutor.binaryMessenger, NAME).setMethodCallHandler { call, result ->
             val ctx = activity.applicationContext
             when (call.method) {
@@ -32,8 +34,24 @@ object SystemChannel {
                     Store.setAppLockEnabled(ctx, call.argument<Boolean>("enabled") == true)
                     result.success(null)
                 }
-                "setHasFace" -> {
-                    Store.setHasFace(ctx, call.argument<Boolean>("value") == true)
+                "hasFace" -> result.success(FaceEngine.hasOwner(ctx))
+                "clearFace" -> {
+                    FaceEngine.clearOwner(ctx)
+                    result.success(null)
+                }
+                "startEnroll" -> {
+                    FaceEngine.init(ctx)
+                    FaceEngine.startEnroll { ok, error ->
+                        enrollResult?.invoke(ok, error)
+                    }
+                    result.success(null)
+                }
+                "cancelEnroll" -> {
+                    FaceEngine.cancelEnroll()
+                    result.success(null)
+                }
+                "setThreshold" -> {
+                    Store.setMatchThreshold(ctx, (call.argument<Double>("value") ?: 0.5).toFloat())
                     result.success(null)
                 }
                 "setHasPin" -> {
@@ -125,6 +143,49 @@ object SystemChannel {
         }
     }
 
+    /** Delivers the enrollment result to the active event stream. */
+    @Volatile
+    private var enrollResult: ((Boolean, String?) -> Unit)? = null
+
+    /** Streams FaceEngine results (with preview images) to Flutter. */
+    private fun registerEngineEvents(activity: Activity, engine: FlutterEngine) {
+        EventChannel(engine.dartExecutor.binaryMessenger, "face_lock/engine")
+            .setStreamHandler(object : EventChannel.StreamHandler {
+                private var listener: FaceEngine.Listener? = null
+
+                override fun onListen(arguments: Any?, events: EventChannel.EventSink) {
+                    val l = object : FaceEngine.Listener {
+                        override val wantsPreview = true
+                        override fun onFrame(result: FrameResult) {
+                            val map = mapOf(
+                                "faces" to result.faces,
+                                "similarity" to result.bestSimilarity.toDouble(),
+                                "owner" to result.ownerPresent,
+                                "stranger" to result.strangerPresent,
+                                "preview" to result.preview,
+                                "enrollProgress" to result.enrollProgress,
+                                "enrollTotal" to result.enrollTotal,
+                                "error" to result.error,
+                            )
+                            activity.runOnUiThread { events.success(map) }
+                        }
+                    }
+                    listener = l
+                    enrollResult = { ok, error ->
+                        activity.runOnUiThread {
+                            events.success(mapOf("enrollDone" to ok, "error" to error))
+                        }
+                    }
+                    FaceEngine.addListener(activity, l)
+                }
+
+                override fun onCancel(arguments: Any?) {
+                    listener?.let { FaceEngine.removeListener(it) }
+                    listener = null
+                }
+            })
+    }
+
     private fun dpm(a: Activity) = a.getSystemService(Activity.DEVICE_POLICY_SERVICE) as DevicePolicyManager
     private fun adminComponent(a: Activity) = ComponentName(a, AdminReceiver::class.java)
 
@@ -146,6 +207,8 @@ object SystemChannel {
         "lockedApps" to Store.lockedApps(a).toList(),
         "guardTimeout" to Store.guardTimeoutSec(a),
         "guardMulti" to Store.guardLockOnMultipleFaces(a),
+        "hasFace" to Store.hasFace(a),
+        "threshold" to Store.matchThreshold(a).toDouble(),
         "sdk" to Build.VERSION.SDK_INT,
     )
 

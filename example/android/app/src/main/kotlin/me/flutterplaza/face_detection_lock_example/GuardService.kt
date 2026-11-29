@@ -4,6 +4,7 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.app.Service
 import android.app.admin.DevicePolicyManager
 import android.content.BroadcastReceiver
 import android.content.ComponentName
@@ -13,34 +14,28 @@ import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.Handler
+import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
-import androidx.annotation.OptIn
-import androidx.camera.core.CameraSelector
-import androidx.camera.core.ExperimentalGetImage
-import androidx.camera.core.ImageAnalysis
-import androidx.camera.core.ImageProxy
-import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
-import androidx.lifecycle.LifecycleService
-import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.face.FaceDetection
-import com.google.mlkit.vision.face.FaceDetectorOptions
-import java.util.concurrent.Executors
 
 /**
- * Guard mode: watches the front camera while the phone is in use and locks
- * the whole phone when nobody is looking at it for a while, or when more
- * than one face is looking at the screen.
+ * Guard mode: while the phone is unlocked, the front camera checks that the
+ * registered owner is the one using it. The phone locks when:
+ *  - the owner's face has been out of view for the chosen number of seconds,
+ *  - a stranger is looking at the screen without the owner, or
+ *  - (optional) a stranger is looking at the screen together with the owner.
  */
-class GuardService : LifecycleService() {
+class GuardService : Service(), FaceEngine.Listener {
 
     companion object {
         private const val CHANNEL_ID = "guard"
         private const val NOTIFICATION_ID = 42
-        private const val ANALYZE_EVERY_MS = 500L
+
+        /** A stranger must be seen this long (without the owner) to lock. */
+        private const val STRANGER_GRACE_MS = 1200L
 
         @Volatile
         var instance: GuardService? = null
@@ -48,13 +43,13 @@ class GuardService : LifecycleService() {
 
         val isRunning get() = instance != null
 
-        /** Our own screens use the camera themselves, so guard pauses for them. */
+        /** No locking while our own screens are open. */
         @Volatile
         private var ownUiVisible = false
 
         fun setOwnUiVisible(visible: Boolean) {
             ownUiVisible = visible
-            instance?.let { s -> s.mainHandler.post { s.updateCamera() } }
+            instance?.resetTimers()
         }
 
         fun start(context: Context) {
@@ -78,24 +73,11 @@ class GuardService : LifecycleService() {
         }
     }
 
-    private val mainHandler = Handler(Looper.getMainLooper())
-    private val executor = Executors.newSingleThreadExecutor()
-    private val detector = FaceDetection.getClient(
-        FaceDetectorOptions.Builder()
-            .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
-            .setMinFaceSize(0.15f)
-            .build()
-    )
-
-    private var cameraProvider: ProcessCameraProvider? = null
-    private var cameraBound = false
+    private val main = Handler(Looper.getMainLooper())
     private var screenOn = true
-    @Volatile
-    private var lastFaceAt = SystemClock.elapsedRealtime()
-    @Volatile
-    private var lastAnalyzedAt = 0L
-    @Volatile
-    private var multipleFacesSeen = false
+    private var listening = false
+    @Volatile private var lastOwnerAt = SystemClock.elapsedRealtime()
+    @Volatile private var strangerSince = 0L
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -103,50 +85,79 @@ class GuardService : LifecycleService() {
                 Intent.ACTION_SCREEN_OFF -> screenOn = false
                 Intent.ACTION_USER_PRESENT -> screenOn = true
             }
-            updateCamera()
+            resetTimers()
+            updateListening()
         }
     }
 
     private val checker = object : Runnable {
         override fun run() {
-            if (isActive() && cameraBound) {
+            if (listening && !ownUiVisible) {
                 val timeoutMs = Store.guardTimeoutSec(this@GuardService) * 1000L
-                val idle = SystemClock.elapsedRealtime() - lastFaceAt
-                if (multipleFacesSeen || idle > timeoutMs) {
-                    multipleFacesSeen = false
-                    lastFaceAt = SystemClock.elapsedRealtime()
-                    lockPhone(this@GuardService)
-                }
+                if (SystemClock.elapsedRealtime() - lastOwnerAt > timeoutMs) lock()
             }
-            mainHandler.postDelayed(this, 1000)
+            main.postDelayed(this, 500)
         }
     }
+
+    override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
         instance = this
         startInForeground()
-        val filter = IntentFilter().apply {
+        registerReceiver(screenReceiver, IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_OFF)
             addAction(Intent.ACTION_USER_PRESENT)
-        }
-        registerReceiver(screenReceiver, filter)
-        updateCamera()
-        mainHandler.post(checker)
+        })
+        updateListening()
+        main.post(checker)
     }
 
     override fun onDestroy() {
         instance = null
-        mainHandler.removeCallbacksAndMessages(null)
+        main.removeCallbacksAndMessages(null)
         try {
             unregisterReceiver(screenReceiver)
         } catch (_: Exception) {
         }
-        cameraProvider?.unbindAll()
-        cameraBound = false
-        detector.close()
-        executor.shutdown()
+        FaceEngine.removeListener(this)
         super.onDestroy()
+    }
+
+    private fun updateListening() {
+        val shouldListen = screenOn
+        if (shouldListen == listening) return
+        listening = shouldListen
+        if (shouldListen) FaceEngine.addListener(this, this) else FaceEngine.removeListener(this)
+        resetTimers()
+    }
+
+    fun resetTimers() {
+        lastOwnerAt = SystemClock.elapsedRealtime()
+        strangerSince = 0L
+    }
+
+    override fun onFrame(result: FrameResult) {
+        if (result.error != null) return
+        val now = SystemClock.elapsedRealtime()
+        if (result.ownerPresent) lastOwnerAt = now
+
+        val strangerAlone = result.strangerPresent && !result.ownerPresent
+        val strangerWithOwner = result.strangerPresent && result.ownerPresent &&
+            Store.guardLockOnMultipleFaces(this)
+        if (strangerAlone || strangerWithOwner) {
+            if (strangerSince == 0L) strangerSince = now
+            if (now - strangerSince >= STRANGER_GRACE_MS) main.post { lock() }
+        } else {
+            strangerSince = 0L
+        }
+    }
+
+    private fun lock() {
+        if (!listening || ownUiVisible) return
+        resetTimers()
+        lockPhone(this)
     }
 
     private fun startInForeground() {
@@ -163,7 +174,7 @@ class GuardService : LifecycleService() {
         val notification: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_lock_lock)
             .setContentTitle("Face Lock guard is on")
-            .setContentText("Your phone locks when you look away.")
+            .setContentText("The phone locks when your face is not in view.")
             .setOngoing(true)
             .setContentIntent(open)
             .build()
@@ -173,59 +184,5 @@ class GuardService : LifecycleService() {
             0
         }
         ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, type)
-    }
-
-    private fun isActive() = screenOn && !ownUiVisible
-
-    private fun updateCamera() {
-        if (isActive()) startCamera() else stopCamera()
-    }
-
-    private fun startCamera() {
-        if (cameraBound) return
-        val future = ProcessCameraProvider.getInstance(this)
-        future.addListener({
-            if (instance == null || !isActive()) return@addListener
-            try {
-                val provider = future.get()
-                cameraProvider = provider
-                val analysis = ImageAnalysis.Builder()
-                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                    .build()
-                analysis.setAnalyzer(executor) { proxy -> analyze(proxy) }
-                provider.unbindAll()
-                provider.bindToLifecycle(this, CameraSelector.DEFAULT_FRONT_CAMERA, analysis)
-                lastFaceAt = SystemClock.elapsedRealtime()
-                multipleFacesSeen = false
-                cameraBound = true
-            } catch (_: Exception) {
-                cameraBound = false
-            }
-        }, ContextCompat.getMainExecutor(this))
-    }
-
-    private fun stopCamera() {
-        cameraProvider?.unbindAll()
-        cameraBound = false
-    }
-
-    @OptIn(ExperimentalGetImage::class)
-    private fun analyze(proxy: ImageProxy) {
-        val now = SystemClock.elapsedRealtime()
-        val media = proxy.image
-        if (media == null || now - lastAnalyzedAt < ANALYZE_EVERY_MS) {
-            proxy.close()
-            return
-        }
-        lastAnalyzedAt = now
-        val image = InputImage.fromMediaImage(media, proxy.imageInfo.rotationDegrees)
-        detector.process(image)
-            .addOnSuccessListener { faces ->
-                if (faces.isNotEmpty()) lastFaceAt = SystemClock.elapsedRealtime()
-                if (faces.size > 1 && Store.guardLockOnMultipleFaces(this)) {
-                    multipleFacesSeen = true
-                }
-            }
-            .addOnCompleteListener { proxy.close() }
     }
 }

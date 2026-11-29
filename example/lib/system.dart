@@ -1,11 +1,61 @@
-import 'package:face_detection_lock/face_detection_lock.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
-/// Face templates, persisted encrypted on the device.
-final faceProvider = LocalFaceVerificationProvider(
-  store: SecureTemplateStore(),
-);
+/// One result from the native face recognition engine.
+class EngineFrame {
+  EngineFrame.fromMap(Map<dynamic, dynamic> m)
+      : faces = (m['faces'] as int?) ?? 0,
+        similarity = (m['similarity'] as num?)?.toDouble() ?? 0,
+        owner = m['owner'] == true,
+        stranger = m['stranger'] == true,
+        preview = m['preview'] as Uint8List?,
+        enrollProgress = (m['enrollProgress'] as int?) ?? -1,
+        enrollTotal = (m['enrollTotal'] as int?) ?? 0,
+        enrollDone = m['enrollDone'] as bool?,
+        error = m['error'] as String?;
+
+  final int faces;
+
+  /// Best similarity (0..1) between a face in view and the owner.
+  final double similarity;
+
+  /// The registered owner is in view.
+  final bool owner;
+
+  /// Someone who is not the owner is in view.
+  final bool stranger;
+  final Uint8List? preview;
+  final int enrollProgress;
+  final int enrollTotal;
+
+  /// Non-null only on the final enrollment event.
+  final bool? enrollDone;
+  final String? error;
+}
+
+/// Native camera + face recognition (ML Kit detection, FaceNet matching).
+class FaceEngine {
+  static const _events = EventChannel('face_lock/engine');
+  static const _channel = MethodChannel('face_lock/system');
+
+  /// Live results while listened to; the camera runs only while listened.
+  static Stream<EngineFrame> frames() => _events
+      .receiveBroadcastStream()
+      .map((e) => EngineFrame.fromMap(e as Map<dynamic, dynamic>));
+
+  static Future<bool> hasFace() async =>
+      await _channel.invokeMethod<bool>('hasFace') ?? false;
+
+  static Future<void> clearFace() => _channel.invokeMethod('clearFace');
+
+  static Future<void> startEnroll() => _channel.invokeMethod('startEnroll');
+
+  static Future<void> cancelEnroll() => _channel.invokeMethod('cancelEnroll');
+
+  /// Minimum similarity to accept a face as the owner (0.3 lenient – 0.8 strict).
+  static Future<void> setThreshold(double value) =>
+      _channel.invokeMethod('setThreshold', {'value': value});
+}
 
 /// Native lock services (app lock, guard mode, device admin).
 class LockSystem {
@@ -21,9 +71,6 @@ class LockSystem {
 
   static Future<void> setAppLockEnabled(bool enabled) =>
       _channel.invokeMethod('setAppLockEnabled', {'enabled': enabled});
-
-  static Future<void> setHasFace(bool value) =>
-      _channel.invokeMethod('setHasFace', {'value': value});
 
   static Future<void> setHasPin(bool value) =>
       _channel.invokeMethod('setHasPin', {'value': value});
@@ -80,6 +127,8 @@ class SystemStatus {
     required this.guardTimeout,
     required this.guardMulti,
     required this.sdk,
+    required this.hasFace,
+    required this.threshold,
   });
 
   factory SystemStatus.fromMap(Map<String, dynamic> m) => SystemStatus(
@@ -90,9 +139,11 @@ class SystemStatus {
         lockedApps: {
           ...((m['lockedApps'] as List?) ?? const []).cast<String>()
         },
-        guardTimeout: (m['guardTimeout'] as int?) ?? 10,
+        guardTimeout: (m['guardTimeout'] as int?) ?? 5,
         guardMulti: m['guardMulti'] != false,
         sdk: (m['sdk'] as int?) ?? 0,
+        hasFace: m['hasFace'] == true,
+        threshold: (m['threshold'] as num?)?.toDouble() ?? 0.5,
       );
 
   final bool accessibility;
@@ -103,6 +154,8 @@ class SystemStatus {
   final int guardTimeout;
   final bool guardMulti;
   final int sdk;
+  final bool hasFace;
+  final double threshold;
 
   /// Whether the app can lock the whole phone.
   bool get canLockPhone => admin || (accessibility && sdk >= 28);

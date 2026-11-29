@@ -18,8 +18,12 @@ object Store {
     fun setAppLockEnabled(c: Context, v: Boolean) =
         prefs(c).edit().putBoolean("app_lock_enabled", v).apply()
 
-    fun hasFace(c: Context) = prefs(c).getBoolean("has_face", false)
-    fun setHasFace(c: Context, v: Boolean) = prefs(c).edit().putBoolean("has_face", v).apply()
+    fun hasFace(c: Context) = FaceStore.exists(c)
+
+    /** Minimum similarity (0..1) for a face to count as the owner. */
+    fun matchThreshold(c: Context) = prefs(c).getFloat("match_threshold", 0.5f)
+    fun setMatchThreshold(c: Context, v: Float) =
+        prefs(c).edit().putFloat("match_threshold", v).apply()
 
     fun hasPin(c: Context) = prefs(c).getBoolean("has_pin", false)
     fun setHasPin(c: Context, v: Boolean) = prefs(c).edit().putBoolean("has_pin", v).apply()
@@ -27,7 +31,7 @@ object Store {
     /** App lock only engages when there is a way to unlock. */
     fun canUnlock(c: Context) = hasFace(c) || hasPin(c)
 
-    fun guardTimeoutSec(c: Context) = prefs(c).getInt("guard_timeout", 10)
+    fun guardTimeoutSec(c: Context) = prefs(c).getInt("guard_timeout", 5)
     fun guardLockOnMultipleFaces(c: Context) = prefs(c).getBoolean("guard_multi", true)
 
     fun setGuardSettings(c: Context, timeoutSec: Int, multi: Boolean) =

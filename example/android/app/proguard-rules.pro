@@ -5,3 +5,5 @@
 -keep class com.google_mlkit_commons.** { *; }
 -keep class com.google_mlkit_face_detection.** { *; }
 -dontwarn com.google.mlkit.**
+-keep class org.tensorflow.lite.** { *; }
+-dontwarn org.tensorflow.lite.**

@@ -1,54 +1,35 @@
-import 'package:camera/camera.dart';
-import 'package:face_detection_lock/face_detection_lock.dart';
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 
-/// Round live camera preview for a [FaceDetectionController].
-class FacePreview extends StatelessWidget {
-  const FacePreview({super.key, required this.controller, this.size = 200});
+/// Round live preview from the native face engine.
+class EnginePreview extends StatelessWidget {
+  const EnginePreview(
+      {super.key, required this.image, this.size = 220, this.ring});
 
-  final FaceDetectionController controller;
+  final Uint8List? image;
   final double size;
+  final Color? ring;
 
   @override
   Widget build(BuildContext context) {
-    final camera = controller.activeCameraController;
-    return SizedBox(
+    final img = image;
+    return Container(
       width: size,
       height: size,
+      padding: const EdgeInsets.all(4),
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: ring ?? Colors.transparent,
+      ),
       child: ClipOval(
-        child: camera == null
+        child: img == null
             ? const ColoredBox(
                 color: Colors.black26,
                 child: Center(child: CircularProgressIndicator()),
               )
-            : FittedBox(
-                fit: BoxFit.cover,
-                child: SizedBox(
-                  width: camera.value.previewSize?.height ?? size,
-                  height: camera.value.previewSize?.width ?? size,
-                  child: CameraPreview(camera),
-                ),
-              ),
+            : Image.memory(img, fit: BoxFit.cover, gaplessPlayback: true),
       ),
-    );
-  }
-}
-
-/// Small text showing what the face detector is doing.
-class DetectionDiagnostics extends StatelessWidget {
-  const DetectionDiagnostics({super.key, required this.controller});
-
-  final FaceDetectionController controller;
-
-  @override
-  Widget build(BuildContext context) {
-    final error = controller.lastDetectionError;
-    return Text(
-      'Frames: ${controller.framesProcessed} · '
-      'Faces: ${controller.lastFaceCount}'
-      '${error == null ? '' : '\nError: $error'}',
-      textAlign: TextAlign.center,
-      style: Theme.of(context).textTheme.bodySmall,
     );
   }
 }

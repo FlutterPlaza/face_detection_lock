@@ -1,15 +1,11 @@
 import 'dart:async';
 
-import 'package:camera/camera.dart';
-import 'package:face_detection_lock/face_detection_lock.dart';
 import 'package:flutter/material.dart';
-import 'package:google_mlkit_face_detection/google_mlkit_face_detection.dart';
 
 import 'system.dart';
 import 'widgets.dart';
 
-/// Collects face samples from the camera and enrolls them as the owner.
-/// Pops `true` when enrollment succeeds.
+/// Registers the owner's face. Pops `true` when done.
 class EnrollPage extends StatefulWidget {
   const EnrollPage({super.key});
 
@@ -17,84 +13,74 @@ class EnrollPage extends StatefulWidget {
   State<EnrollPage> createState() => _EnrollPageState();
 }
 
-class _EnrollPageState extends State<EnrollPage> {
-  static const _requiredSamples = 10;
-
-  FaceDetectionController? _controller;
-  final List<Face> _samples = [];
-  int _lastFaceCount = 0;
-  Timer? _ticker;
+class _EnrollPageState extends State<EnrollPage> with WidgetsBindingObserver {
+  StreamSubscription<EngineFrame>? _sub;
+  EngineFrame? _last;
+  int _progress = 0;
+  int _total = 15;
   String? _error;
-  bool _saving = false;
+  bool _done = false;
 
   @override
   void initState() {
     super.initState();
-    _start();
+    WidgetsBinding.instance.addObserver(this);
+    _listen();
+    FaceEngine.startEnroll();
   }
 
-  void _start() {
-    _samples.clear();
-    _error = null;
-    _controller = FaceDetectionController(
-      // Passing the provider enables contour detection, which
-      // enrollment needs.
-      verificationProvider: faceProvider,
-      detectionInterval: const Duration(milliseconds: 400),
-      resolution: ResolutionPreset.medium,
-      onFaceSnapshot: _onFaces,
-    )..initializeCamera();
-    _ticker?.cancel();
-    _ticker = Timer.periodic(const Duration(milliseconds: 500), (_) {
-      if (mounted) setState(() {});
-    });
-    setState(() {});
+  void _listen() {
+    _sub ??= FaceEngine.frames().listen(_onFrame);
   }
 
-  void _onFaces(List<Face> faces) {
-    _lastFaceCount = faces.length;
-    if (_saving || faces.length != 1 || _samples.length >= _requiredSamples) {
+  void _onFrame(EngineFrame f) {
+    if (f.enrollDone != null) {
+      if (f.enrollDone == true) {
+        _done = true;
+        Navigator.of(context).pop(true);
+      } else {
+        setState(() => _error = f.error ?? 'Enrollment failed');
+      }
       return;
     }
-    setState(() => _samples.add(faces.first));
-    if (_samples.length >= _requiredSamples) _finish();
+    setState(() {
+      _last = f;
+      if (f.enrollProgress >= 0) _progress = f.enrollProgress;
+      if (f.enrollTotal > 0) _total = f.enrollTotal;
+      if (f.error != null) _error = f.error;
+    });
   }
 
-  Future<void> _finish() async {
-    setState(() => _saving = true);
-    try {
-      await faceProvider.clearAll();
-      await faceProvider.enroll('Owner', List.of(_samples));
-      await LockSystem.setHasFace(true);
-      await _stop();
-      if (mounted) Navigator.of(context).pop(true);
-    } catch (e) {
-      await _stop();
-      if (mounted) setState(() => _error = '$e');
-    } finally {
-      if (mounted) setState(() => _saving = false);
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _listen();
+    } else if (state == AppLifecycleState.paused) {
+      _sub?.cancel();
+      _sub = null;
     }
-  }
-
-  Future<void> _stop() async {
-    _ticker?.cancel();
-    final c = _controller;
-    _controller = null;
-    await c?.close();
   }
 
   @override
   void dispose() {
-    _ticker?.cancel();
-    _controller?.close();
+    WidgetsBinding.instance.removeObserver(this);
+    if (!_done) FaceEngine.cancelEnroll();
+    _sub?.cancel();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final controller = _controller;
+    final f = _last;
+    final hint = f == null
+        ? 'Starting camera...'
+        : f.faces == 0
+            ? 'No face found - look at the camera'
+            : f.faces > 1
+                ? 'Only your face, please'
+                : 'Good - slowly turn your head a little left and right';
     return Scaffold(
-      appBar: AppBar(title: const Text('Enroll your face')),
+      appBar: AppBar(title: const Text('Register your face')),
       body: SafeArea(
         child: Padding(
           padding: const EdgeInsets.all(24),
@@ -102,57 +88,20 @@ class _EnrollPageState extends State<EnrollPage> {
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
               const Text(
-                'Hold the phone in front of you at arm\'s length, in good '
-                'light, and look straight at the camera.',
+                'Only you should be in front of the camera. Hold the phone '
+                'the way you normally use it, in good light.',
                 textAlign: TextAlign.center,
               ),
               const SizedBox(height: 24),
-              if (controller == null)
-                FilledButton.icon(
-                  onPressed: _start,
-                  icon: const Icon(Icons.refresh),
-                  label: const Text('Try again'),
-                )
-              else
-                ListenableBuilder(
-                  listenable: controller,
-                  builder: (context, _) {
-                    final state = controller.state;
-                    if (state is FaceDetectionPermissionDenied) {
-                      return const Text('Camera permission denied.');
-                    }
-                    if (state is FaceDetectionNoCameraOnDevice) {
-                      return const Text('No front camera found.');
-                    }
-                    if (state is FaceDetectionInitializationFailed) {
-                      return Text('Camera error: ${state.message}');
-                    }
-                    final hint = _saving
-                        ? 'Saving...'
-                        : controller.activeCameraController == null
-                            ? 'Starting camera...'
-                            : controller.framesProcessed == 0
-                                ? 'Detecting...'
-                                : _lastFaceCount > 1
-                                    ? 'Only one face, please'
-                                    : controller.lastFaceCount == 0
-                                        ? 'No face found - face the camera'
-                                        : 'Good, keep looking at the camera';
-                    return Column(
-                      children: [
-                        FacePreview(controller: controller, size: 220),
-                        const SizedBox(height: 16),
-                        LinearProgressIndicator(
-                          value: _samples.length / _requiredSamples,
-                        ),
-                        const SizedBox(height: 8),
-                        Text('$hint  (${_samples.length}/$_requiredSamples)'),
-                        const SizedBox(height: 8),
-                        DetectionDiagnostics(controller: controller),
-                      ],
-                    );
-                  },
-                ),
+              EnginePreview(
+                image: f?.preview,
+                size: 240,
+                ring: f != null && f.faces == 1 ? Colors.green : Colors.grey,
+              ),
+              const SizedBox(height: 24),
+              LinearProgressIndicator(value: _progress / _total),
+              const SizedBox(height: 8),
+              Text('$hint\n$_progress / $_total', textAlign: TextAlign.center),
               if (_error != null) ...[
                 const SizedBox(height: 16),
                 Text(_error!, style: const TextStyle(color: Colors.red)),

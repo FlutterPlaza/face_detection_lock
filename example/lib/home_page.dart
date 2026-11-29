@@ -18,8 +18,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   SystemStatus? _status;
   bool _hasFace = false;
   bool _hasPin = false;
-  int _guardTimeout = 10;
+  int _guardTimeout = 5;
   bool _guardMulti = true;
+  double _threshold = 0.5;
 
   @override
   void initState() {
@@ -41,14 +42,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Future<void> _refresh() async {
-    final hasFace = (await faceProvider.listTemplates()).isNotEmpty;
     final hasPin = await PinStore.hasPin();
-    await LockSystem.setHasFace(hasFace);
     await LockSystem.setHasPin(hasPin);
     final status = await LockSystem.status();
     if (!mounted) return;
     setState(() {
-      _hasFace = hasFace;
+      _hasFace = status.hasFace;
+      _threshold = status.threshold;
       _hasPin = hasPin;
       _status = status;
       _guardTimeout = status.guardTimeout;
@@ -63,17 +63,18 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final ok = await Navigator.of(context).push<bool>(
       MaterialPageRoute(builder: (_) => const EnrollPage()),
     );
-    if (ok == true) _snack('Face enrolled');
+    if (ok == true) _snack('Face registered');
     await _refresh();
   }
 
   Future<void> _removeFace() async {
-    await faceProvider.clearAll();
+    if (_status?.guardRunning ?? false) await LockSystem.stopGuard();
+    await FaceEngine.clearFace();
     await _refresh();
   }
 
   Future<void> _testFace() async {
-    final ok = await Navigator.of(context).push<bool>(
+    await Navigator.of(context).push<void>(
       MaterialPageRoute(
         builder: (_) => const LockPage(
           targetPackage: '',
@@ -82,7 +83,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         ),
       ),
     );
-    if (ok == true) _snack('Face recognized');
   }
 
   Future<void> _setPin() async {
@@ -154,6 +154,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final status = _status;
     if (status == null) return;
     if (on) {
+      if (!_hasFace) {
+        _snack('Register your face first');
+        return;
+      }
       if (!status.canLockPhone) {
         _snack('Turn on Device admin or the Face Lock service first');
         return;
@@ -199,10 +203,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 children: [
                   _Section(
                     icon: Icons.face,
-                    title: 'Your face',
+                    title: 'Owner face',
                     ok: _hasFace,
-                    status: _hasFace ? 'Enrolled' : 'Not enrolled',
+                    status: _hasFace ? 'Registered' : 'Not registered',
                     children: [
+                      const Text(
+                        'Only this face unlocks your apps and keeps the '
+                        'phone unlocked in Guard mode.',
+                      ),
+                      const SizedBox(height: 8),
                       Wrap(
                         spacing: 8,
                         runSpacing: 8,
@@ -210,12 +219,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                           FilledButton.icon(
                             onPressed: _enroll,
                             icon: const Icon(Icons.face_retouching_natural),
-                            label: Text(_hasFace ? 'Re-enroll' : 'Enroll face'),
+                            label: Text(
+                              _hasFace ? 'Register again' : 'Register face',
+                            ),
                           ),
                           if (_hasFace)
                             OutlinedButton(
                               onPressed: _testFace,
-                              child: const Text('Test'),
+                              child: const Text('Test recognition'),
                             ),
                           if (_hasFace)
                             TextButton(
@@ -226,6 +237,38 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       ),
                     ],
                   ),
+                  if (_hasFace)
+                    Card(
+                      margin: const EdgeInsets.only(bottom: 12),
+                      child: Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Recognition strictness: '
+                              '${(_threshold * 100).round()}%',
+                              style: Theme.of(context).textTheme.titleSmall,
+                            ),
+                            Slider(
+                              min: 0.3,
+                              max: 0.8,
+                              divisions: 10,
+                              value: _threshold.clamp(0.3, 0.8),
+                              label: '${(_threshold * 100).round()}%',
+                              onChanged: (v) => setState(() => _threshold = v),
+                              onChangeEnd: FaceEngine.setThreshold,
+                            ),
+                            const Text(
+                              'Higher = harder for others to pass, but you '
+                              'may need better light. Use "Test recognition" '
+                              'to see your match score; set this a bit below '
+                              'it.',
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
                   _Section(
                     icon: Icons.dialpad,
                     title: 'Backup PIN',
@@ -294,10 +337,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     status: s.guardRunning ? 'Watching' : 'Off',
                     children: [
                       const Text(
-                        'Locks the whole phone when you look away or when '
-                        'someone else looks at your screen. Uses the front '
-                        'camera while the screen is on, which uses more '
-                        'battery.',
+                        'While the phone is unlocked, the front camera checks '
+                        'that YOU are using it. If your face leaves the '
+                        'camera, or someone else is using the phone, it '
+                        'locks. Uses more battery.',
                       ),
                       SwitchListTile(
                         contentPadding: EdgeInsets.zero,
@@ -305,12 +348,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         value: s.guardRunning,
                         onChanged: _toggleGuard,
                       ),
-                      Text('Lock after $_guardTimeout s without a face'),
+                      Text('Lock $_guardTimeout s after your face leaves'),
                       Slider(
-                        min: 3,
-                        max: 60,
-                        divisions: 57,
-                        value: _guardTimeout.toDouble().clamp(3, 60),
+                        min: 2,
+                        max: 30,
+                        divisions: 28,
+                        value: _guardTimeout.toDouble().clamp(2, 30),
                         label: '$_guardTimeout s',
                         onChanged: (v) =>
                             setState(() => _guardTimeout = v.round()),
@@ -318,7 +361,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       ),
                       SwitchListTile(
                         contentPadding: EdgeInsets.zero,
-                        title: const Text('Lock if 2+ faces look at screen'),
+                        title:
+                            const Text('Also lock if someone looks with you'),
                         value: _guardMulti,
                         onChanged: (v) {
                           setState(() => _guardMulti = v);
