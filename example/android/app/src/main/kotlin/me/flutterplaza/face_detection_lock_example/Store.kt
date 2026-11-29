@@ -1,0 +1,35 @@
+package me.flutterplaza.face_detection_lock_example
+
+import android.content.Context
+import android.content.SharedPreferences
+
+/** Settings shared between the Flutter UI and the native services. */
+object Store {
+    private fun prefs(c: Context): SharedPreferences =
+        c.applicationContext.getSharedPreferences("face_lock", Context.MODE_PRIVATE)
+
+    fun lockedApps(c: Context): Set<String> =
+        prefs(c).getStringSet("locked_apps", emptySet()) ?: emptySet()
+
+    fun setLockedApps(c: Context, apps: Collection<String>) =
+        prefs(c).edit().putStringSet("locked_apps", apps.toSet()).apply()
+
+    fun appLockEnabled(c: Context) = prefs(c).getBoolean("app_lock_enabled", false)
+    fun setAppLockEnabled(c: Context, v: Boolean) =
+        prefs(c).edit().putBoolean("app_lock_enabled", v).apply()
+
+    fun hasFace(c: Context) = prefs(c).getBoolean("has_face", false)
+    fun setHasFace(c: Context, v: Boolean) = prefs(c).edit().putBoolean("has_face", v).apply()
+
+    fun hasPin(c: Context) = prefs(c).getBoolean("has_pin", false)
+    fun setHasPin(c: Context, v: Boolean) = prefs(c).edit().putBoolean("has_pin", v).apply()
+
+    /** App lock only engages when there is a way to unlock. */
+    fun canUnlock(c: Context) = hasFace(c) || hasPin(c)
+
+    fun guardTimeoutSec(c: Context) = prefs(c).getInt("guard_timeout", 10)
+    fun guardLockOnMultipleFaces(c: Context) = prefs(c).getBoolean("guard_multi", true)
+
+    fun setGuardSettings(c: Context, timeoutSec: Int, multi: Boolean) =
+        prefs(c).edit().putInt("guard_timeout", timeoutSec).putBoolean("guard_multi", multi).apply()
+}
